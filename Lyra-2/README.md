@@ -82,6 +82,60 @@ Outputs written to `outputs/zoomgs/<sample_id>/`:
 - `zoom_out.mp4` — zoom-out clip
 - `videos/<sample_id>.mp4` — combined video (zoom-in → zoom-out)
 
+To run on your own image, place it in a folder alongside a matching `.txt` caption (e.g. `assets/my_samples/apartment.jpg` + `assets/my_samples/apartment.txt`) and point both `--input_image_path` and `--prompt_dir` at that folder:
+
+```bash
+PYTHONPATH=. python -m lyra_2._src.inference.lyra2_zoomgs_inference \
+  --input_image_path assets/my_samples \
+  --sample_id 0 \
+  --experiment lyra2 \
+  --checkpoint_dir /projects/bgan/yuwu3/huggingface/hub/models--nvidia--Lyra-2.0/snapshots/*/checkpoints/model \
+  --prompt_dir assets/my_samples \
+  --output_path outputs/zoomgs_apartment \
+  --num_frames_zoom_in 81 \
+  --num_frames_zoom_out 241 \
+  --zoom_in_strength 0.5 \
+  --zoom_out_strength 1.5
+```
+
+Note: the input image is force-resized to `--resolution` (default `480,832`, i.e. 16:9). Pre-crop non-16:9 images to avoid stretching.
+
+For a **360° rotation in place** (no translation), the zoom-in/zoom-out script is not ideal: it always generates two clips starting from the initial image, so you can't express a single continuous rotation in one pass. Instead, use the **custom trajectory** script (Option 2 below) with a pre-computed `trajectory.npz` that encodes a full 360° Y-axis rotation with zero translation.
+
+A ready-made trajectory for the apartment image is provided at `assets/my_samples/apartment_rotate_trajectory.npz` (481 frames, identity translation, pure Y rotation from 0 to 2π). Run:
+
+```bash
+PYTHONPATH=. python -m lyra_2._src.inference.lyra2_custom_traj_inference \
+  --input_image_path assets/my_samples/apartment.jpg \
+  --trajectory_path assets/my_samples/apartment_rotate_trajectory.npz \
+  --experiment lyra2 \
+  --checkpoint_dir /projects/bgan/yuwu3/huggingface/hub/models--nvidia--Lyra-2.0/snapshots/*/checkpoints/model \
+  --prompt "$(cat assets/my_samples/apartment_rotate.txt)" \
+  --num_frames 161 \
+  --pose_scale 1.0 \
+  --output_path outputs/custom_traj_apartment_rotate \
+  --offload --offload_when_prompt --offload_da3_diffusion
+```
+
+Output: a single video `outputs/custom_traj_apartment_rotate/apartment.mp4` showing a continuous 360° in-place pan. Written to a separate folder from the earlier zoom run (`outputs/zoomgs_apartment`), so neither overwrites the other.
+
+To regenerate the trajectory (e.g. different frame count or rotation axis):
+
+```python
+import numpy as np
+N = 161  # must be 1 + 80k for AR chunk alignment
+angles = np.linspace(0.0, 2.0 * np.pi, N, endpoint=False)
+w2c = np.zeros((N, 4, 4), dtype=np.float32)
+for i, th in enumerate(angles):
+    c, s = np.cos(th), np.sin(th)
+    w2c[i] = [[c, 0, s, 0], [0, 1, 0, 0], [-s, 0, c, 0], [0, 0, 0, 1]]
+H, W = 810, 1440
+K = np.array([[0.628*W, 0, W/2], [0, 0.628*W, H/2], [0, 0, 1]], dtype=np.float32)
+np.savez("assets/my_samples/apartment_rotate_trajectory.npz",
+         w2c=w2c, intrinsics=np.tile(K[None], (N, 1, 1)),
+         image_height=np.int64(H), image_width=np.int64(W))
+```
+
 **Tips:**
 - The scale of the zoom-in and zoom-out trajectories can be adjusted via `--zoom_in_strength` and `--zoom_out_strength`. Note that a built-in collision detection mechanism prevents the camera from moving into objects, so increasing `--zoom_in_strength` may not always change the trajectory.
 - If the camera movement appears too fast, increase `--num_frames_zoom_in` or `--num_frames_zoom_out` to spread the motion over more frames. Frame counts must be of the form 1 + 80k (i.e., 81, 161, 241, …) to align with autoregressive chunk boundaries.
@@ -108,13 +162,14 @@ The script loads the first `--num_frames` poses from the trajectory file and run
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 PYTHONPATH=. python -m lyra_2._src.inference.lyra2_custom_traj_inference \
-  --input_image_path assets/custom_trajectory_examples/example_0/first_frame.png \
-  --trajectory_path assets/custom_trajectory_examples/example_0/trajectory.npz \
+  --input_image_path assets/custom_trajectory_examples/example_1/first_frame.png \
+  --trajectory_path assets/custom_trajectory_examples/example_1/trajectory.npz \
   --experiment lyra2 \
-  --checkpoint_dir checkpoints/model \
-  --captions_path assets/custom_trajectory_examples/example_0/captions.json \
+  --checkpoint_dir /projects/bgan/yuwu3/huggingface/hub/models--nvidia--Lyra-2.0/snapshots/*/checkpoints/model \
+  --captions_path assets/custom_trajectory_examples/example_1/captions.json \
   --num_frames 481 \
-  --output_path outputs/custom_traj
+  --output_path outputs/custom_traj \
+  --offload --offload_when_prompt --offload_da3_diffusion
 ```
 
 Output: `outputs/custom_traj/<image_name>.mp4`

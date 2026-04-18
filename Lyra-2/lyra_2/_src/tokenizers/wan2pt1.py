@@ -29,6 +29,7 @@ from lyra_2._ext.imaginaire.utils import log
 from lyra_2._ext.imaginaire.utils.distributed import broadcast, get_rank, sync_model_states
 from lyra_2._ext.imaginaire.utils.easy_io import easy_io
 from lyra_2._src.tokenizers.interface import VideoTokenizerInterface
+from lyra_2._src.utils.checkpoint_paths import resolve as _ckpt
 
 __all__ = [
     "WanVAE",
@@ -610,10 +611,14 @@ def _video_vae(
     device="cpu",
     load_mean_std=False,
     mean_std_path=None,
-    image_mean_std_path: str = "./checkpoints/vae/images_mean_std.pt",
-    video_mean_std_path: str = "./checkpoints/vae/video_mean_std.pt",
+    image_mean_std_path: str | None = None,
+    video_mean_std_path: str | None = None,
     **kwargs,
 ):
+    if image_mean_std_path is None:
+        image_mean_std_path = _ckpt("vae", "images_mean_std.pt")
+    if video_mean_std_path is None:
+        video_mean_std_path = _ckpt("vae", "video_mean_std.pt")
     """
     Autoencoder3d adapted from Stable Diffusion 1.x, 2.x and XL.
     """
@@ -696,17 +701,23 @@ class WanVAE:
     def __init__(
         self,
         z_dim=16,
-        vae_pth="./checkpoints/vae/vae.pth",
+        vae_pth: str | None = None,
         load_mean_std=False,
         mean_std_path=None,
-        image_mean_std_path: str = "./checkpoints/vae/images_mean_std.pt",
-        video_mean_std_path: str = "./checkpoints/vae/video_mean_std.pt",
+        image_mean_std_path: str | None = None,
+        video_mean_std_path: str | None = None,
         dtype=torch.float,
         device="cuda",
         is_amp=True,
         benchmark: bool = False,
         temporal_window: int = 4,
     ):
+        if vae_pth is None:
+            vae_pth = _ckpt("vae", "vae.pth")
+        if image_mean_std_path is None:
+            image_mean_std_path = _ckpt("vae", "images_mean_std.pt")
+        if video_mean_std_path is None:
+            video_mean_std_path = _ckpt("vae", "video_mean_std.pt")
         self.dtype = dtype
         self.device = device
         self.temporal_window = temporal_window
@@ -804,19 +815,12 @@ class Wan2pt1VAEInterface(VideoTokenizerInterface):
             dtype=torch.bfloat16,
             is_amp=False,
             load_mean_std=load_mean_std,
-            vae_pth=kwargs.get(
-                "vae_pth",
-                "./checkpoints/vae/vae.pth",
-            ),
+            vae_pth=kwargs.get("vae_pth") or _ckpt("vae", "vae.pth"),
             mean_std_path=kwargs.get("mean_std_path"),
-            image_mean_std_path=kwargs.get(
-                "image_mean_std_path",
-                "./checkpoints/vae/images_mean_std.pt",
-            ),
-            video_mean_std_path=kwargs.get(
-                "video_mean_std_path",
-                "./checkpoints/vae/video_mean_std.pt",
-            ),
+            image_mean_std_path=kwargs.get("image_mean_std_path")
+                or _ckpt("vae", "images_mean_std.pt"),
+            video_mean_std_path=kwargs.get("video_mean_std_path")
+                or _ckpt("vae", "video_mean_std.pt"),
             temporal_window=kwargs.get("temporal_window", 4),
         )
         if kwargs.get("compile_encode", False) and hasattr(torch, "compile"):

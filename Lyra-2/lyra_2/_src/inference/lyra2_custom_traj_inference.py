@@ -47,6 +47,7 @@ from lyra_2._src.inference.lyra2_zoomgs_inference import (
     _da3_infer_depth_intrinsics_single,
     _build_image_list,
 )
+from lyra_2._src.utils.checkpoint_paths import set_checkpoints_root_from_model_dir
 from lyra_2._src.utils.model_loader import load_model_from_checkpoint
 
 torch.enable_grad(False)
@@ -193,9 +194,16 @@ if __name__ == "__main__":
     os.makedirs(args.output_path, exist_ok=True)
     misc.set_random_seed(seed=args.seed, by_rank=True)
 
+    # All auxiliary checkpoints (VAE, CLIP, T5, negative prompt) live alongside
+    # the main model dir. Advertise that root so module-level defaults resolve
+    # against it instead of the hardcoded ./checkpoints prefix.
+    checkpoints_root = set_checkpoints_root_from_model_dir(args.checkpoint_dir)
+
     # Negative prompt embeddings
     negative_prompt_data = torch.load(
-        "checkpoints/text_encoder/negative_prompt.pt", map_location="cpu", weights_only=False
+        os.path.join(checkpoints_root, "text_encoder", "negative_prompt.pt"),
+        map_location="cpu",
+        weights_only=False,
     )
 
     # ---- Load FramePack model ----

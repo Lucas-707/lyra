@@ -28,6 +28,7 @@ from lyra_2._ext.imaginaire.utils import distributed, log
 from lyra_2._ext.imaginaire.utils.easy_io import easy_io
 from lyra_2._src.modules.attention import attention
 from lyra_2._src.modules.conditioner import AbstractEmbModel
+from lyra_2._src.utils.checkpoint_paths import resolve as _ckpt
 from lyra_2._src.modules.umt5 import HuggingfaceTokenizer
 from lyra_2._src.modules.xlm_roberta import XLMRoberta
 
@@ -495,11 +496,13 @@ class CLIPModel:
         self,
         dtype=torch.float16,
         device="cuda",
-        checkpoint_path="./checkpoints/image_encoder/model.pth",
+        checkpoint_path: str | None = None,
         tokenizer_path="xlm-roberta-large",
     ):
         self.dtype = dtype
         self.device = device
+        if checkpoint_path is None:
+            checkpoint_path = _ckpt("image_encoder", "model.pth")
         self.checkpoint_path = checkpoint_path
         self.tokenizer_path = tokenizer_path
 

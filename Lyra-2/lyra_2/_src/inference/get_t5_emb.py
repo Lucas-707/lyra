@@ -31,6 +31,7 @@ from transformers import AutoTokenizer
 
 from lyra_2._ext.imaginaire.utils import distributed, log, misc
 from lyra_2._ext.imaginaire.utils.easy_io import easy_io
+from lyra_2._src.utils.checkpoint_paths import resolve as _ckpt
 
 
 def basic_clean(text):
@@ -495,7 +496,7 @@ class UMT5EncoderModel:
         text_len=512,
         dtype=torch.bfloat16,
         device=torch.cuda.current_device(),
-        checkpoint_path="./checkpoints/text_encoder/encoder.pth",
+        checkpoint_path: str | None = None,
         tokenizer_path="google/umt5-xxl",
         enable_fsdp_shard: bool = False,
         load_on_cpu: bool = False,
@@ -504,6 +505,8 @@ class UMT5EncoderModel:
         self.text_len = text_len
         self.dtype = dtype
         self.device = device
+        if checkpoint_path is None:
+            checkpoint_path = _ckpt("text_encoder", "encoder.pth")
 
         model = umt5_xxl(encoder_only=True, dtype=dtype, device=device).eval().requires_grad_(False)
         log.info(f"loading {checkpoint_path}")

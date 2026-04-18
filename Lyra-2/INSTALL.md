@@ -8,16 +8,16 @@ git clone --recursive git@github.com:nv-tlabs/lyra.git
 cd Lyra-2
 
 # 1. Create conda environment
-conda create -n lyra2 python=3.10 pip cmake ninja libgl ffmpeg packaging -c conda-forge -y
-conda activate lyra2
-CONDA_BACKUP_CXX="" conda install gcc=13.3.0 gxx=13.3.0 eigen zlib -c conda-forge -y
+mamba create -n lyra2 python=3.10 pip cmake ninja libgl ffmpeg packaging -c conda-forge -y
+mamba activate lyra2
+CONDA_BACKUP_CXX="" mamba install gcc=13.3.0 gxx=13.3.0 eigen zlib -c conda-forge -y
 
 # 2. Install CUDA toolkit inside the conda environment
-conda install cuda -c nvidia/label/cuda-12.8.0 -y
+mamba install cuda -c nvidia/label/cuda-12.8.0 -y
 export CUDA_HOME=$CONDA_PREFIX
 
 # 3. Install PyTorch
-pip install torch==2.7.1 torchvision==0.22.1 --extra-index-url https://download.pytorch.org/whl/cu128
+uv pip install torch==2.7.1 torchvision==0.22.1 --extra-index-url https://download.pytorch.org/whl/cu128
 
 # 4. Set build environment variables
 SITE=$CONDA_PREFIX/lib/python3.10/site-packages
@@ -27,8 +27,21 @@ export CC="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-gcc"
 export CXX="$CONDA_PREFIX/bin/x86_64-conda-linux-gnu-g++"
 
 # 5. Install Python dependencies
-pip install --no-deps -r requirements.txt
-pip install "git+https://github.com/microsoft/MoGe.git"
+uv pip install --no-deps -r requirements.txt
+uv pip install "git+https://github.com/microsoft/MoGe.git"
+
+pip install nvidia-nvtx-cu12
+export CPLUS_INCLUDE_PATH=/u/yuwu3/miniforge3/envs/lyra2/lib/python3.10/site-packages/nvidia/nvtx/include:$CPLUS_INCLUDE_PATH
+
+pip install nvidia-cudnn-cu12
+export CUDNN_PATH=$(python -c "import nvidia.cudnn; import os; print(os.path.dirname(nvidia.cudnn.__file__))")
+export CPATH=$CUDNN_PATH/include:$CPATH
+export LIBRARY_PATH=$CUDNN_PATH/lib:$LIBRARY_PATH
+
+pip install nvidia-nccl-cu12
+export NCCL_PATH=$(python -c "import nvidia.nccl, os; print(os.path.dirname(nvidia.nccl.__file__))")
+export CPATH=$NCCL_PATH/include:$CPATH
+export LIBRARY_PATH=$NCCL_PATH/lib:$LIBRARY_PATH
 pip install --no-build-isolation "transformer_engine[pytorch]"
 # Symlink cuda_runtime as cudart for transformer_engine compatibility
 SITE=$CONDA_PREFIX/lib/python3.10/site-packages
@@ -39,6 +52,7 @@ MAX_JOBS=16 pip install --no-build-isolation --no-binary :all: flash-attn==2.6.3
 
 # 7. Build vendored CUDA extensions
 USE_SYSTEM_EIGEN=1 pip install --no-build-isolation -e 'lyra_2/_src/inference/vipe'
+pip install pathspec pluggy trove_classifiers
 pip install --no-build-isolation -e 'lyra_2/_src/inference/depth_anything_3[gs]'
 ```
 

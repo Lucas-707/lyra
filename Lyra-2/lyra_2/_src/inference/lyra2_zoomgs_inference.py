@@ -47,6 +47,7 @@ from lyra_2._src.inference.camera_traj_utils import (
     build_camera_trajectory,
     CAMERA_TRAJECTORY_CHOICES,
 )
+from lyra_2._src.utils.checkpoint_paths import set_checkpoints_root_from_model_dir
 from lyra_2._src.utils.model_loader import load_model_from_checkpoint
 
 torch.enable_grad(False)
@@ -170,9 +171,9 @@ def parse_arguments() -> argparse.Namespace:
                         help="Frames for zoom-out. Falls back to --num_frames if not set.")
     parser.add_argument("--resolution", type=str, default="480,832", help="H,W")
     parser.add_argument("--context_parallel_size", type=int, default=1)
-    parser.add_argument("--lora_paths", type=str, nargs="+",
-                        default=["checkpoints/lora/realism_boost.safetensors",
-                                 "checkpoints/lora/detail_enhancer.safetensors"])
+    # Defaults for --lora_paths and --da3_model_path_custom are resolved after
+    # parsing, relative to the parent of --checkpoint_dir.
+    parser.add_argument("--lora_paths", type=str, nargs="+", default=None)
     parser.add_argument("--lora_weights", type=float, nargs="+", default=[0.4, 0.4])
     parser.add_argument("--offload", action="store_true")
     parser.add_argument("--offload_when_prompt", action="store_true")
@@ -209,7 +210,7 @@ def parse_arguments() -> argparse.Namespace:
                              "Applied independently of --zoom_out_upward_shift.")
     parser.add_argument("--depth_backend", type=str, default="da3", choices=["da3"])
     parser.add_argument("--da3_model_name", type=str, default="depth-anything/DA3NESTED-GIANT-LARGE-1.1")
-    parser.add_argument("--da3_model_path_custom", type=str, default="checkpoints/recon/model.pt")
+    parser.add_argument("--da3_model_path_custom", type=str, default=None)
     parser.add_argument("--da3_frame_interval", type=int, default=8)
     parser.add_argument("--da3_max_history_frames", type=int, default=10)
     parser.add_argument("--da3_include_ar_chunk_last_frames", action="store_true")
@@ -470,9 +471,24 @@ if __name__ == "__main__":
     os.makedirs(args.output_path, exist_ok=True)
     misc.set_random_seed(seed=args.seed, by_rank=True)
 
+    # All auxiliary checkpoints (VAE, CLIP, T5, negative prompt, LoRAs, DA3
+    # recon) live alongside the main model dir. Advertise that root so
+    # module-level defaults resolve against it.
+    checkpoints_root = set_checkpoints_root_from_model_dir(args.checkpoint_dir)
+
+    if args.lora_paths is None:
+        args.lora_paths = [
+            os.path.join(checkpoints_root, "lora", "realism_boost.safetensors"),
+            os.path.join(checkpoints_root, "lora", "detail_enhancer.safetensors"),
+        ]
+    if args.da3_model_path_custom is None:
+        args.da3_model_path_custom = os.path.join(checkpoints_root, "recon", "model.pt")
+
     # Negative prompt embeddings
     negative_prompt_data = torch.load(
-        "checkpoints/text_encoder/negative_prompt.pt", map_location="cpu", weights_only=False
+        os.path.join(checkpoints_root, "text_encoder", "negative_prompt.pt"),
+        map_location="cpu",
+        weights_only=False,
     )
 
     # Load Lyra2 model
