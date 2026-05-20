@@ -16,6 +16,14 @@ import os
 import sys
 from typing import Tuple
 
+# Make the repo root importable so `from lyra_2._src...` works when this
+# script is invoked directly (python scripts/build_custom_traj_viser.py).
+# The existing inference scripts run via `python -m`, which doesn't apply
+# here.
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 import numpy as np
 
 
