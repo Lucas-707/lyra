@@ -562,6 +562,77 @@ def run_viser_app(
 
     latest_client: dict = {"client": None}
 
+    # Fine view controls: clickable nudge panel. Viser exposes no Python-side
+    # keyboard hooks, so this is the closest substitute for arrow-key nav.
+    # Deltas are applied in the camera-local frame (OpenCV: +X right, +Y down,
+    # +Z forward), so the labels match what the user sees in the image.
+    fine_folder = server.gui.add_folder("Fine view controls", expand_by_default=False)
+    with fine_folder:
+        rot_step_widget = server.gui.add_number(
+            "Rotation step (deg)", initial_value=5.0, min=0.1, step=0.5,
+        )
+        trans_step_widget = server.gui.add_number(
+            "Translation step", initial_value=0.05, min=1e-4, step=0.01,
+        )
+
+        def _apply_local_rot(axis_vec, sign):
+            client = latest_client["client"]
+            if client is None:
+                status.value = "No client connected yet."
+                return
+            from scipy.spatial.transform import Rotation as _R
+            wxyz = np.array(client.camera.wxyz, dtype=np.float64).reshape(4)
+            R_cw = _wxyz_to_R(wxyz)
+            theta = np.deg2rad(sign * float(rot_step_widget.value))
+            R_delta = _R.from_rotvec(theta * np.asarray(axis_vec, dtype=np.float64)).as_matrix()
+            quat_xyzw = _R.from_matrix(R_cw @ R_delta).as_quat()
+            client.camera.wxyz = (
+                float(quat_xyzw[3]),
+                float(quat_xyzw[0]),
+                float(quat_xyzw[1]),
+                float(quat_xyzw[2]),
+            )
+
+        def _apply_local_trans(axis_vec, sign):
+            client = latest_client["client"]
+            if client is None:
+                status.value = "No client connected yet."
+                return
+            wxyz = np.array(client.camera.wxyz, dtype=np.float64).reshape(4)
+            pos = np.array(client.camera.position, dtype=np.float64).reshape(3)
+            R_cw = _wxyz_to_R(wxyz)
+            d = sign * float(trans_step_widget.value)
+            world_delta = R_cw @ (d * np.asarray(axis_vec, dtype=np.float64))
+            new_pos = pos + world_delta
+            client.camera.position = (
+                float(new_pos[0]), float(new_pos[1]), float(new_pos[2]),
+            )
+
+        # (label, axis (cam-local), sign)
+        rot_buttons = [
+            ("⬆  Pitch up    (look up)",    (1.0, 0.0, 0.0), +1),
+            ("⬇  Pitch down  (look down)",  (1.0, 0.0, 0.0), -1),
+            ("⬅  Yaw left    (look left)",  (0.0, 1.0, 0.0), -1),
+            ("➡  Yaw right   (look right)", (0.0, 1.0, 0.0), +1),
+            ("⟲  Roll CCW",                  (0.0, 0.0, 1.0), -1),
+            ("⟳  Roll CW",                   (0.0, 0.0, 1.0), +1),
+        ]
+        for lbl, ax, sn in rot_buttons:
+            b = server.gui.add_button(lbl)
+            b.on_click(lambda _e, a=ax, s=sn: _apply_local_rot(a, s))
+
+        trans_buttons = [
+            ("←  Strafe left  (-X)",  (1.0, 0.0, 0.0), -1),
+            ("→  Strafe right (+X)",  (1.0, 0.0, 0.0), +1),
+            ("↑  Move up      (-Y)",  (0.0, 1.0, 0.0), -1),
+            ("↓  Move down    (+Y)",  (0.0, 1.0, 0.0), +1),
+            ("▲  Move forward (+Z)",  (0.0, 0.0, 1.0), +1),
+            ("▼  Move back    (-Z)",  (0.0, 0.0, 1.0), -1),
+        ]
+        for lbl, ax, sn in trans_buttons:
+            b = server.gui.add_button(lbl)
+            b.on_click(lambda _e, a=ax, s=sn: _apply_local_trans(a, s))
+
     @record_btn.on_click
     def _on_record(_event) -> None:
         client = latest_client["client"]
