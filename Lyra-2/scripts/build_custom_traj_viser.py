@@ -79,63 +79,6 @@ from scipy.spatial.transform import Rotation as _Rot
 from scipy.spatial.transform import Slerp as _Slerp
 
 
-def _decompose_w2cs(anchors: Sequence[np.ndarray]):
-    """Returns (rotations as scipy Rotation stack, translations [n,3])."""
-    Rs = np.stack([a[:3, :3] for a in anchors], axis=0)
-    ts = np.stack([a[:3, 3] for a in anchors], axis=0)
-    return _Rot.from_matrix(Rs), ts
-
-
-def _centripetal_catmull_rom(t_knots: np.ndarray, points: np.ndarray, t_query: np.ndarray) -> np.ndarray:
-    """Centripetal Catmull-Rom interpolation on an Nx3 polyline.
-
-    t_knots:  monotonically increasing parameters at each of N anchors.
-    points:   (N, 3) anchor positions.
-    t_query:  parameters at which to sample; must lie in [t_knots[0], t_knots[-1]].
-
-    Implementation: per-segment cubic Hermite using centripetal tangents
-    a la Catmull-Rom; endpoints use clamped (one-sided) tangents.
-    """
-    N = points.shape[0]
-    assert N >= 2
-
-    # Tangents at each knot (centripetal/finite-difference, clamped at endpoints).
-    tangents = np.zeros_like(points)
-    for i in range(N):
-        if i == 0:
-            tangents[i] = points[1] - points[0]
-        elif i == N - 1:
-            tangents[i] = points[-1] - points[-2]
-        else:
-            # Centripetal: weight by sqrt of segment length.
-            dt_prev = max(t_knots[i] - t_knots[i - 1], 1e-12)
-            dt_next = max(t_knots[i + 1] - t_knots[i], 1e-12)
-            tangents[i] = 0.5 * (
-                (points[i] - points[i - 1]) / dt_prev
-                + (points[i + 1] - points[i]) / dt_next
-            ) * (dt_prev + dt_next) * 0.5
-
-    out = np.zeros((t_query.shape[0], 3), dtype=points.dtype)
-    for j, tq in enumerate(t_query):
-        # Find segment i such that t_knots[i] <= tq <= t_knots[i+1].
-        i = int(np.searchsorted(t_knots, tq, side="right") - 1)
-        i = max(0, min(i, N - 2))
-        t0, t1 = t_knots[i], t_knots[i + 1]
-        dt = max(t1 - t0, 1e-12)
-        s = (tq - t0) / dt
-        h00 = 2 * s ** 3 - 3 * s ** 2 + 1
-        h10 = s ** 3 - 2 * s ** 2 + s
-        h01 = -2 * s ** 3 + 3 * s ** 2
-        h11 = s ** 3 - s ** 2
-        out[j] = (
-            h00 * points[i]
-            + h10 * dt * tangents[i]
-            + h01 * points[i + 1]
-            + h11 * dt * tangents[i + 1]
-        )
-    return out
-
-
 def interpolate_trajectory(
     anchors_w2c: Sequence[np.ndarray],
     intervals: Sequence[int],
@@ -143,19 +86,27 @@ def interpolate_trajectory(
     rot_mode: str = "slerp",
     pos_mode: str = "cubic",
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Interpolate between anchor w2cs into a per-frame trajectory.
+    """Per-segment interpolation between anchor w2cs.
 
-    Interval semantics: total N = sum(intervals) + 1. Each ``intervals[i]`` is
-    the count of frames in segment i that includes anchor i and excludes
-    anchor i+1. The final frame (= last anchor at t=1 of the last segment)
-    is appended explicitly so anchor n-1 lands at index N-1.
+    Each segment is interpolated independently from only its two endpoint
+    anchors — neighboring segments never influence each other. This avoids
+    the over/undershoot a global spline would introduce when anchors change
+    direction sharply (the original motivation for going per-segment).
+
+    Interval semantics: total N = sum(intervals) + 1. Each ``intervals[i]``
+    is the count of frames in segment i that includes anchor i and excludes
+    anchor i+1; the final frame (= last anchor) is appended so anchor n-1
+    lands at index N-1.
 
     Args:
         anchors_w2c: list of (4,4) np.ndarray, length n >= 2.
         intervals:   list of int, length n-1, each >= 1.
         K:           (3,3) np.ndarray; repeated to every output frame.
-        rot_mode:    "slerp" (default) or "squad".
-        pos_mode:    "linear" or "cubic" (centripetal Catmull-Rom).
+        rot_mode:    "slerp" or "squad". Per-segment, both reduce to slerp
+                     (only two endpoints), so the flag is effectively a
+                     compatibility no-op kept for the existing CLI.
+        pos_mode:    "linear" or "cubic". Per-segment with two endpoints
+                     also collapses to linear; flag kept for compatibility.
 
     Returns:
         w2cs: (N, 4, 4) float32
@@ -170,52 +121,62 @@ def interpolate_trajectory(
         )
     if any(k < 1 for k in intervals):
         raise ValueError("Every interval must be >= 1.")
-
-    rots, ts = _decompose_w2cs(anchors_w2c)
-    n = len(anchors_w2c)
-    intervals = list(intervals)
-
-    # Cumulative knot times at each anchor (parameter = anchor frame index).
-    knot_idx = np.zeros(n, dtype=np.float64)
-    for i in range(1, n):
-        knot_idx[i] = knot_idx[i - 1] + intervals[i - 1]
-    # knot_idx[-1] == sum(intervals) == N - 1
-
-    # All frame indices we want to sample, 0..N-1.
-    N = int(knot_idx[-1]) + 1
-    sample_idx = np.arange(N, dtype=np.float64)
-
-    # ---- Rotation interpolation ----
-    if rot_mode == "slerp":
-        slerp = _Slerp(knot_idx, rots)
-        R_out = slerp(sample_idx).as_matrix()
-    elif rot_mode == "squad":
-        # scipy lacks SQUAD; approximate with RotationSpline (cubic on so(3)).
-        from scipy.spatial.transform import RotationSpline
-        spline = RotationSpline(knot_idx, rots)
-        R_out = spline(sample_idx).as_matrix()
-    else:
+    if rot_mode not in ("slerp", "squad"):
         raise ValueError(f"Unknown rot_mode: {rot_mode}")
-
-    # ---- Translation interpolation ----
-    if pos_mode == "linear" or n == 2:
-        # Piecewise linear by interp on each axis.
-        t_out = np.stack(
-            [np.interp(sample_idx, knot_idx, ts[:, ax]) for ax in range(3)],
-            axis=1,
-        )
-    elif pos_mode == "cubic":
-        t_out = _centripetal_catmull_rom(knot_idx, ts, sample_idx)
-    else:
+    if pos_mode not in ("linear", "cubic"):
         raise ValueError(f"Unknown pos_mode: {pos_mode}")
 
-    # ---- Pack output ----
-    w2cs = np.zeros((N, 4, 4), dtype=np.float32)
-    w2cs[:, :3, :3] = R_out.astype(np.float32)
-    w2cs[:, :3, 3] = t_out.astype(np.float32)
-    w2cs[:, 3, 3] = 1.0
+    n = len(anchors_w2c)
+    intervals = list(intervals)
+    total = sum(intervals) + 1
 
-    Ks = np.broadcast_to(K.astype(np.float32), (N, 3, 3)).copy()
+    w2cs = np.zeros((total, 4, 4), dtype=np.float32)
+    write_idx = 0
+
+    for i in range(n - 1):
+        k = intervals[i]
+        local_knots = np.array([0.0, float(k)], dtype=np.float64)
+        local_samples = np.arange(k + 1, dtype=np.float64)
+
+        R_a = anchors_w2c[i][:3, :3]
+        R_b = anchors_w2c[i + 1][:3, :3]
+        # Camera centers in world: C = -R_w2c^T @ t_w2c. We must interpolate
+        # C in world space, not the w2c translation column — lerping the w2c
+        # translation while slerping R makes the world camera *move* during
+        # an in-place rotation (since t_w2c = -R_w2c @ C changes with R).
+        C_a = -R_a.T @ anchors_w2c[i][:3, 3]
+        C_b = -R_b.T @ anchors_w2c[i + 1][:3, 3]
+        Rs_pair = _Rot.from_matrix(np.stack([R_a, R_b], axis=0))
+        Cs_pair = np.stack([C_a, C_b], axis=0)
+
+        # Slerp between the two endpoint rotations — segment-local only.
+        R_seg = _Slerp(local_knots, Rs_pair)(local_samples).as_matrix()
+        # Linear interp of camera world position, then rebuild w2c translation.
+        C_seg = np.stack(
+            [np.interp(local_samples, local_knots, Cs_pair[:, ax]) for ax in range(3)],
+            axis=1,
+        )
+        # t_w2c[k] = -R_seg[k] @ C_seg[k]
+        t_seg = -np.einsum("kij,kj->ki", R_seg, C_seg)
+
+        # First segment writes all k+1 frames; later segments skip their
+        # first frame (= last frame of the previous segment).
+        if i == 0:
+            sl = slice(write_idx, write_idx + k + 1)
+            w2cs[sl, :3, :3] = R_seg.astype(np.float32)
+            w2cs[sl, :3, 3] = t_seg.astype(np.float32)
+            w2cs[sl, 3, 3] = 1.0
+            write_idx += k + 1
+        else:
+            sl = slice(write_idx, write_idx + k)
+            w2cs[sl, :3, :3] = R_seg[1:].astype(np.float32)
+            w2cs[sl, :3, 3] = t_seg[1:].astype(np.float32)
+            w2cs[sl, 3, 3] = 1.0
+            write_idx += k
+
+    assert write_idx == total
+
+    Ks = np.broadcast_to(K.astype(np.float32), (total, 3, 3)).copy()
     return w2cs, Ks
 
 
@@ -467,6 +428,9 @@ def run_viser_app(
     anchor_row_handles: list[list] = [[]]      # index-aligned with anchors
     frustum_handles: list = [None]              # frustum scene-object per anchor
     interval_widgets: list = []                 # number inputs, length n-1
+    # If set to k, the next recorded pose is inserted at index k+1 (instead of
+    # appended). Reset to None after each insertion.
+    insert_state: dict = {"after_idx": None}
 
     anchors_folder = server.gui.add_folder("Anchors")
     intervals_folder = server.gui.add_folder("Intervals (frames per segment)")
@@ -520,18 +484,33 @@ def run_viser_app(
 
         with anchors_folder:
             for i, (pos, wxyz) in enumerate(anchors):
+                marker = "  [next pose lands here]" if insert_state["after_idx"] == i else ""
                 label = (
                     f"{i} | pos=({pos[0]:+.2f},{pos[1]:+.2f},{pos[2]:+.2f}) "
-                    f"wxyz=({wxyz[0]:+.2f},{wxyz[1]:+.2f},{wxyz[2]:+.2f},{wxyz[3]:+.2f})"
+                    f"wxyz=({wxyz[0]:+.2f},{wxyz[1]:+.2f},{wxyz[2]:+.2f},{wxyz[3]:+.2f}){marker}"
                 )
-                if i == 0:
-                    text = server.gui.add_text(label, initial_value="identity (fixed)", disabled=True)
-                    anchor_row_handles.append([text])
-                else:
-                    text = server.gui.add_text(label, initial_value="recorded", disabled=True)
-                    btn = server.gui.add_button(f"Delete anchor {i}")
-                    btn.on_click(_make_delete_callback(i))
-                    anchor_row_handles.append([text, btn])
+                kind = "identity (fixed)" if i == 0 else "recorded"
+                text = server.gui.add_text(label, initial_value=kind, disabled=True)
+                set_btn = server.gui.add_button(f"Insert next pose after anchor {i}")
+                set_btn.on_click(_make_set_insert_callback(i))
+                row = [text, set_btn]
+                if i != 0:
+                    del_btn = server.gui.add_button(f"Delete anchor {i}")
+                    del_btn.on_click(_make_delete_callback(i))
+                    row.append(del_btn)
+                anchor_row_handles.append(row)
+
+    def _make_set_insert_callback(idx: int):
+        def _cb(_event) -> None:
+            if idx >= len(anchors):
+                return
+            insert_state["after_idx"] = idx
+            _refresh_anchor_rows()
+            status.value = (
+                f"Next recorded pose will be inserted as anchor {idx + 1} "
+                f"(after anchor {idx})."
+            )
+        return _cb
 
     def _make_delete_callback(idx: int):
         def _cb(_event) -> None:
@@ -541,6 +520,14 @@ def run_viser_app(
             h = frustum_handles.pop(idx)
             if h is not None:
                 h.remove()
+            # Adjust the insert-here marker so it still points at the same
+            # surviving anchor (or clear it if the marked anchor was removed).
+            ai = insert_state["after_idx"]
+            if ai is not None:
+                if ai == idx:
+                    insert_state["after_idx"] = None
+                elif ai > idx:
+                    insert_state["after_idx"] = ai - 1
             # Re-name frustums so their scene paths stay aligned with indices.
             for new_i in range(idx, len(frustum_handles)):
                 old = frustum_handles[new_i]
@@ -641,12 +628,28 @@ def run_viser_app(
             return
         pos = np.array(client.camera.position, dtype=np.float64).reshape(3)
         wxyz = np.array(client.camera.wxyz, dtype=np.float64).reshape(4)
-        anchors.append((pos, wxyz))
-        frustum_handles.append(None)
-        _add_frustum(len(anchors) - 1, pos, wxyz)
+
+        after = insert_state["after_idx"]
+        if after is None:
+            insert_idx = len(anchors)
+        else:
+            insert_idx = after + 1
+            insert_state["after_idx"] = None
+
+        anchors.insert(insert_idx, (pos, wxyz))
+        frustum_handles.insert(insert_idx, None)
+        # Re-create frustums from insert_idx onward so their scene-path
+        # indices stay aligned with the list positions.
+        for j in range(insert_idx, len(anchors)):
+            old = frustum_handles[j]
+            if old is not None:
+                old.remove()
+            p, q = anchors[j]
+            frustum_handles[j] = None
+            _add_frustum(j, p, q)
         _refresh_anchor_rows()
         _rebuild_intervals_folder()
-        status.value = f"Recorded anchor {len(anchors) - 1}. Total: {len(anchors)}."
+        status.value = f"Recorded anchor at index {insert_idx}. Total: {len(anchors)}."
 
     @clear_btn.on_click
     def _on_clear(_event) -> None:
@@ -655,6 +658,7 @@ def run_viser_app(
                 h.remove()
         del anchors[1:]
         del frustum_handles[1:]
+        insert_state["after_idx"] = None
         _refresh_anchor_rows()
         _rebuild_intervals_folder()
         status.value = "Cleared. Only anchor 0 remains."
