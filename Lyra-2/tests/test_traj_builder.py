@@ -27,25 +27,24 @@ def test_viser_camera_to_lyra_w2c_identity():
 
 
 def test_viser_camera_to_lyra_w2c_pure_translation():
-    """Viser camera translated by (1,2,3) -> Lyra w2c has translation (-1,2,-3).
+    """Viser camera translated by (1,2,3) -> Lyra w2c has translation (-1,-2,-3).
 
-    Reasoning: w2c = F @ inv(C) @ F, with F = diag(1,-1,1,1).
-    For C = translate(t), inv(C) translates by -t. F @ inv(C) @ F translates
-    by F[:3,:3] @ (-t) = (-t.x, +t.y, -t.z).
+    Both viser and Lyra use OpenCV conventions, so the bridge is just
+    w2c = inv(C). For C = translate(t), inv(C) translates by -t.
     """
     pos = np.array([1.0, 2.0, 3.0], dtype=np.float64)
     wxyz = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
     w2c = btv.viser_camera_to_lyra_w2c(pos, wxyz)
     assert np.allclose(w2c[:3, :3], np.eye(3), atol=1e-9), w2c
-    expected_t = np.array([-1.0, 2.0, -3.0])
+    expected_t = np.array([-1.0, -2.0, -3.0])
     assert np.allclose(w2c[:3, 3], expected_t, atol=1e-9), w2c
 
 
 def test_viser_camera_to_lyra_w2c_round_trip():
-    """Round-trip: arbitrary (pos, wxyz) -> w2c, then verify F@inv(C_viser)@F.
+    """Round-trip: arbitrary (pos, wxyz) -> w2c equals inv(C_viser).
 
     Independently builds C_viser from (pos, wxyz) using scipy Rotation,
-    then asserts our helper agrees.
+    then asserts our helper agrees with the plain matrix inverse.
     """
     from scipy.spatial.transform import Rotation as R
     rng = np.random.default_rng(0)
@@ -56,8 +55,7 @@ def test_viser_camera_to_lyra_w2c_round_trip():
     C = np.eye(4)
     C[:3, :3] = R.from_quat(quat_xyzw).as_matrix()
     C[:3, 3] = pos
-    F = np.diag([1.0, -1.0, 1.0, 1.0])
-    expected = F @ np.linalg.inv(C) @ F
+    expected = np.linalg.inv(C)
 
     got = btv.viser_camera_to_lyra_w2c(pos, wxyz)
     assert np.allclose(got, expected, atol=1e-9), (got, expected)
