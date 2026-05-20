@@ -494,6 +494,7 @@ def run_viser_app(
     record_btn = server.gui.add_button("Record current pose")
     clear_btn = server.gui.add_button("Clear all (keep anchor 0)")
     reset_view_btn = server.gui.add_button("Reset to image view")
+    preview_btn = server.gui.add_button("Preview trajectory")
     save_btn = server.gui.add_button("Generate & Save trajectory")
 
     latest_client: dict = {"client": None}
@@ -531,6 +532,48 @@ def run_viser_app(
             return
         _set_client_to_identity(client)
         status.value = "View reset to identity (input image)."
+
+    @preview_btn.on_click
+    def _on_preview(_event) -> None:
+        import time as _time
+        if len(anchors) < 2:
+            status.value = "Need at least 2 anchors to preview."
+            return
+        client = latest_client["client"]
+        if client is None:
+            status.value = "No client connected yet."
+            return
+        intervals = [int(w.value) for w in interval_widgets]
+        if any(k < 1 for k in intervals):
+            status.value = "Every interval must be >= 1."
+            return
+
+        # Compute viser-frame c2w for each output frame by reversing the bridge:
+        # w2c_lyra = F @ inv(C_viser) @ F  =>  C_viser = F @ inv(w2c_lyra) @ F.
+        # F = diag(1, -1, 1, 1) per the current coordinate convention.
+        anchor_w2cs = [viser_camera_to_lyra_w2c(p, q) for (p, q) in anchors]
+        w2cs, _ = interpolate_trajectory(
+            anchor_w2cs, intervals, K_33,
+            rot_mode=args.rot_interp, pos_mode=args.pos_interp,
+        )
+        F44 = np.diag([1.0, -1.0, 1.0, 1.0])
+        c2ws_viser = np.stack([F44 @ np.linalg.inv(w) @ F44 for w in w2cs], axis=0)
+
+        from scipy.spatial.transform import Rotation as R
+        status.value = f"Previewing {c2ws_viser.shape[0]} frames..."
+        dt = 1.0 / 16.0  # 16 fps preview
+        for i in range(c2ws_viser.shape[0]):
+            Ci = c2ws_viser[i]
+            quat_xyzw = R.from_matrix(Ci[:3, :3]).as_quat()
+            client.camera.wxyz = (
+                float(quat_xyzw[3]), float(quat_xyzw[0]),
+                float(quat_xyzw[1]), float(quat_xyzw[2]),
+            )
+            client.camera.position = (
+                float(Ci[0, 3]), float(Ci[1, 3]), float(Ci[2, 3]),
+            )
+            _time.sleep(dt)
+        status.value = f"Preview done ({c2ws_viser.shape[0]} frames)."
 
     @save_btn.on_click
     def _on_save(_event) -> None:
