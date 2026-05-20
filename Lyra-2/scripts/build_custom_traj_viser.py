@@ -394,7 +394,142 @@ def run_viser_app(
     status = server.gui.add_text("Status", initial_value="Waiting for client...", disabled=True)
     save_dest = server.gui.add_text("Save destination", initial_value=output_npz, disabled=True)
 
+    # In-memory state:
+    # anchors[0] is the fixed identity anchor.
+    # anchors[i] for i>=1 is a recorded (position, wxyz) tuple.
+    anchors: list[tuple[np.ndarray, np.ndarray]] = [
+        (np.zeros(3, dtype=np.float64), np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)),
+    ]
+    # Per-anchor GUI handles to remove on refresh.
+    anchor_row_handles: list[list] = [[]]      # index-aligned with anchors
+    frustum_handles: list = [None]              # frustum scene-object per anchor
+    interval_widgets: list = []                 # number inputs, length n-1
+
+    anchors_folder = server.gui.add_folder("Anchors")
+    intervals_folder = server.gui.add_folder("Intervals (frames per segment)")
+
     target_h, target_w = target_hw
+
+    def _add_frustum(idx: int, position: np.ndarray, wxyz: np.ndarray) -> None:
+        """Add a small camera frustum at the anchor's viser-world pose."""
+        if frustum_handles[idx] is not None:
+            frustum_handles[idx].remove()
+        fy = float(K_33[1, 1])
+        fov_y = 2.0 * float(np.arctan2(target_h / 2.0, fy))
+        aspect = target_w / target_h
+        color = (50, 230, 100) if idx == 0 else (230, 150, 30)
+        h = server.scene.add_camera_frustum(
+            name=f"/anchors/{idx}",
+            fov=fov_y,
+            aspect=aspect,
+            scale=0.15,
+            wxyz=tuple(float(v) for v in wxyz),
+            position=tuple(float(v) for v in position),
+            color=color,
+        )
+        frustum_handles[idx] = h
+
+    def _clear_interval_widgets() -> None:
+        for w in interval_widgets:
+            w.remove()
+        interval_widgets.clear()
+
+    def _rebuild_intervals_folder() -> None:
+        _clear_interval_widgets()
+        if len(anchors) < 2:
+            return
+        with intervals_folder:
+            for i in range(len(anchors) - 1):
+                w = server.gui.add_number(
+                    f"anchor {i} -> anchor {i + 1}",
+                    initial_value=int(args.default_interval),
+                    min=1,
+                    step=1,
+                )
+                interval_widgets.append(w)
+
+    def _refresh_anchor_rows() -> None:
+        """Tear down and re-create the per-anchor rows in the Anchors folder."""
+        for handles in anchor_row_handles:
+            for h in handles:
+                h.remove()
+        anchor_row_handles.clear()
+
+        with anchors_folder:
+            for i, (pos, wxyz) in enumerate(anchors):
+                label = (
+                    f"{i} | pos=({pos[0]:+.2f},{pos[1]:+.2f},{pos[2]:+.2f}) "
+                    f"wxyz=({wxyz[0]:+.2f},{wxyz[1]:+.2f},{wxyz[2]:+.2f},{wxyz[3]:+.2f})"
+                )
+                if i == 0:
+                    text = server.gui.add_text(label, initial_value="identity (fixed)", disabled=True)
+                    anchor_row_handles.append([text])
+                else:
+                    text = server.gui.add_text(label, initial_value="recorded", disabled=True)
+                    btn = server.gui.add_button(f"Delete anchor {i}")
+                    btn.on_click(_make_delete_callback(i))
+                    anchor_row_handles.append([text, btn])
+
+    def _make_delete_callback(idx: int):
+        def _cb(_event) -> None:
+            if idx == 0 or idx >= len(anchors):
+                return
+            anchors.pop(idx)
+            h = frustum_handles.pop(idx)
+            if h is not None:
+                h.remove()
+            # Re-name frustums so their scene paths stay aligned with indices.
+            for new_i in range(idx, len(frustum_handles)):
+                old = frustum_handles[new_i]
+                if old is not None:
+                    old.remove()
+                pos, wxyz = anchors[new_i]
+                frustum_handles[new_i] = None
+                _add_frustum(new_i, pos, wxyz)
+            _refresh_anchor_rows()
+            _rebuild_intervals_folder()
+            status.value = f"Deleted anchor {idx}. Total anchors: {len(anchors)}."
+        return _cb
+
+    record_btn = server.gui.add_button("Record current pose")
+    clear_btn = server.gui.add_button("Clear all (keep anchor 0)")
+    reset_view_btn = server.gui.add_button("Reset to image view")
+
+    latest_client: dict = {"client": None}
+
+    @record_btn.on_click
+    def _on_record(_event) -> None:
+        client = latest_client["client"]
+        if client is None:
+            status.value = "No client connected yet."
+            return
+        pos = np.array(client.camera.position, dtype=np.float64).reshape(3)
+        wxyz = np.array(client.camera.wxyz, dtype=np.float64).reshape(4)
+        anchors.append((pos, wxyz))
+        frustum_handles.append(None)
+        _add_frustum(len(anchors) - 1, pos, wxyz)
+        _refresh_anchor_rows()
+        _rebuild_intervals_folder()
+        status.value = f"Recorded anchor {len(anchors) - 1}. Total: {len(anchors)}."
+
+    @clear_btn.on_click
+    def _on_clear(_event) -> None:
+        for h in frustum_handles[1:]:
+            if h is not None:
+                h.remove()
+        del anchors[1:]
+        del frustum_handles[1:]
+        _refresh_anchor_rows()
+        _rebuild_intervals_folder()
+        status.value = "Cleared. Only anchor 0 remains."
+
+    @reset_view_btn.on_click
+    def _on_reset(_event) -> None:
+        client = latest_client["client"]
+        if client is None:
+            return
+        _set_client_to_identity(client)
+        status.value = "View reset to identity (input image)."
 
     def _set_client_to_identity(client) -> None:
         client.camera.position = (0.0, 0.0, 0.0)
@@ -402,7 +537,11 @@ def run_viser_app(
 
     @server.on_client_connect
     def _on_connect(client: viser.ClientHandle) -> None:
+        latest_client["client"] = client
         _set_client_to_identity(client)
+        _add_frustum(0, anchors[0][0], anchors[0][1])
+        _refresh_anchor_rows()
+        _rebuild_intervals_folder()
         status.value = f"Connected. H,W = {target_h},{target_w}. Move camera, then 'Record current pose'."
 
     print(f"[viser] http://localhost:{args.port}  (or use the URL above)")
