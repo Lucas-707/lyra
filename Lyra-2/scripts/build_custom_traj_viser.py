@@ -205,6 +205,155 @@ def interpolate_trajectory(
     return w2cs, Ks
 
 
+def _unproject_to_points(
+    rgb_chw01: "torch.Tensor",
+    depth_hw: "torch.Tensor",
+    mask_hw: "torch.Tensor",
+    K_33: "torch.Tensor",
+    max_points: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Lyra-frame point cloud from a depth map.
+
+    Args:
+        rgb_chw01: (1, 3, H, W) float in [0, 1], same device as depth.
+        depth_hw:  (H, W) float, Lyra-scale depth (large for invalid).
+        mask_hw:   (H, W) float in {0, 1}; True/1 means valid.
+        K_33:      (3, 3) intrinsics in pixel units at (H, W).
+        max_points: cap on the number of points returned (random subsample).
+
+    Returns:
+        points_xyz: (N, 3) float32, in Lyra camera frame (+X right, +Y up, +Z forward).
+        points_rgb: (N, 3) uint8.
+    """
+    import torch
+
+    H, W = depth_hw.shape
+    device = depth_hw.device
+    yy, xx = torch.meshgrid(
+        torch.arange(H, device=device),
+        torch.arange(W, device=device),
+        indexing="ij",
+    )
+    pix = torch.stack([xx.float(), yy.float(), torch.ones_like(xx, dtype=torch.float32)], dim=-1)  # (H,W,3)
+    K_inv = torch.linalg.inv(K_33.to(dtype=torch.float32))
+    rays = pix @ K_inv.T  # (H, W, 3)
+    pts = rays * depth_hw.unsqueeze(-1).to(dtype=torch.float32)  # (H, W, 3)
+
+    valid = mask_hw > 0.5
+    pts = pts[valid]  # (M, 3)
+    rgb = (rgb_chw01[0].permute(1, 2, 0) * 255.0).clamp(0, 255).to(dtype=torch.uint8)  # (H, W, 3)
+    cols = rgb[valid]  # (M, 3)
+
+    M = pts.shape[0]
+    if M > max_points:
+        idx = torch.randperm(M, device=device)[:max_points]
+        pts = pts[idx]
+        cols = cols[idx]
+
+    return pts.detach().cpu().numpy().astype(np.float32), cols.detach().cpu().numpy()
+
+
+def prepare_scene(args, input_png: str, target_hw: tuple[int, int]):
+    """Run DA3 (+ optional MoGe) on input.png, return point cloud + K + (H, W).
+
+    Returns:
+        points_xyz: (N, 3) float32 in Lyra camera frame.
+        points_rgb: (N, 3) uint8.
+        K_33:       (3, 3) float32 intrinsics in pixel units at target_hw.
+        target_hw:  the (H, W) used.
+    """
+    import gc
+
+    import cv2
+    import torch
+
+    from lyra_2._src.inference.depth_utils import load_da3_model, load_moge_model, moge_infer_depth_intrinsics
+    from lyra_2._src.inference.lyra2_zoomgs_inference import _da3_infer_depth_intrinsics_single
+
+    target_h, target_w = target_hw
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    bgr = cv2.imread(input_png)
+    if bgr is None:
+        raise RuntimeError(f"cv2.imread returned None for {input_png}")
+    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    rgb_t = torch.from_numpy(rgb)
+
+    print(f"[depth] Loading DA3: {args.da3_model_name}")
+    da3_model = load_da3_model(
+        da3_model_name=args.da3_model_name,
+        da3_model_path_custom=args.da3_model_path_custom,
+        device=device,
+    )
+    da3_model.eval()
+
+    image_chw01, depth_hw, K_33, mask_hw = _da3_infer_depth_intrinsics_single(
+        da3_model=da3_model,
+        img_rgb_uint8=rgb_t,
+        target_hw=(target_h, target_w),
+    )
+    image_chw01 = image_chw01.to(device)
+    depth_hw = depth_hw.to(device)
+    mask_hw = mask_hw.to(device)
+    K_33 = K_33.to(device)
+
+    if args.use_moge_scale:
+        print("[depth] Aligning DA3 depth to MoGe scale...")
+        moge_model = load_moge_model(device)
+        moge_model.eval()
+        with torch.nn.attention.sdpa_kernel([torch.nn.attention.SDPBackend.MATH]):
+            _, moge_depth_hw, _, moge_mask_hw = moge_infer_depth_intrinsics(
+                moge_model,
+                rgb_t,
+                depth_pred_hw=(target_h, target_w),
+                target_hw=(target_h, target_w),
+            )
+
+        da3_d = depth_hw.to(moge_depth_hw.device)
+        da3_m = mask_hw.to(moge_mask_hw.device)
+        valid_mask = (da3_m > 0.5) & (moge_mask_hw > 0.5)
+        if valid_mask.sum() > 10:
+            d_da3_vals = da3_d[valid_mask]
+            d_moge_vals = moge_depth_hw[valid_mask]
+            inv_da3 = 1.0 / (d_da3_vals + 1e-6)
+            inv_moge = 1.0 / (d_moge_vals + 1e-6)
+            numerator = (inv_da3 * inv_moge).sum()
+            denominator = (inv_da3 * inv_da3).sum()
+            if denominator > 1e-8:
+                scale = numerator / denominator
+                print(f"[depth] Global inverse-depth scale factor: {scale.item():.4f}")
+                if scale > 1e-6:
+                    depth_hw = depth_hw / scale.to(depth_hw.device)
+                else:
+                    print(f"[depth] Scale too small ({scale.item()}), skipping alignment.")
+            else:
+                print("[depth] Denominator too small for LS scale alignment.")
+        else:
+            print("[depth] Not enough overlapping valid pixels for scale alignment.")
+        moge_model.cpu()
+        del moge_model, moge_depth_hw, moge_mask_hw, da3_d, da3_m
+        torch.cuda.empty_cache()
+        gc.collect()
+
+    points_xyz, points_rgb = _unproject_to_points(
+        rgb_chw01=image_chw01,
+        depth_hw=depth_hw,
+        mask_hw=mask_hw,
+        K_33=K_33,
+        max_points=args.max_points,
+    )
+    K_np = K_33.detach().cpu().numpy().astype(np.float32)
+
+    # Free DA3 weights now that we have what we need.
+    da3_model.cpu()
+    del da3_model
+    torch.cuda.empty_cache()
+    gc.collect()
+
+    print(f"[depth] Point cloud: {points_xyz.shape[0]} points (cap {args.max_points})")
+    return points_xyz, points_rgb, K_np, (target_h, target_w)
+
+
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Interactive viser-based anchor trajectory builder"
@@ -255,7 +404,12 @@ def main() -> None:
     print(f"[scene]  input : {input_png}")
     print(f"[scene]  output: {output_npz}")
     print(f"[scene]  target HxW: {target_h}x{target_w}")
-    print("Stub: scene resolved. Remaining sections wired in subsequent tasks.")
+
+    points_xyz, points_rgb, K_33, target_hw = prepare_scene(
+        args, input_png, (target_h, target_w)
+    )
+    print(f"[scene]  K_33:\n{K_33}")
+    print("Stub: scene prepared. viser app will be wired in the next task.")
 
 
 if __name__ == "__main__":
