@@ -16,6 +16,48 @@ import os
 import sys
 from typing import Tuple
 
+import numpy as np
+
+
+# F = diag(1, 1, -1, 1): involution that maps Lyra frame <-> viser frame.
+# Used both for the world-frame Z flip (so the Lyra-frame point cloud sits
+# in front of viser's default camera) and for the camera-frame Z flip
+# (viser cameras look down -Z, Lyra cameras look down +Z).
+_F = np.diag([1.0, 1.0, -1.0, 1.0])
+
+
+def _wxyz_to_R(wxyz: np.ndarray) -> np.ndarray:
+    """Convert (w, x, y, z) quaternion to a 3x3 rotation matrix."""
+    w, x, y, z = wxyz
+    n = w * w + x * x + y * y + z * z
+    if n < 1e-12:
+        return np.eye(3)
+    s = 2.0 / n
+    return np.array([
+        [1 - s * (y * y + z * z),     s * (x * y - z * w),     s * (x * z + y * w)],
+        [    s * (x * y + z * w), 1 - s * (x * x + z * z),     s * (y * z - x * w)],
+        [    s * (x * z - y * w),     s * (y * z + x * w), 1 - s * (x * x + y * y)],
+    ], dtype=np.float64)
+
+
+def viser_camera_to_lyra_w2c(position: np.ndarray, wxyz: np.ndarray) -> np.ndarray:
+    """Convert a viser client camera (position, wxyz) to a Lyra w2c (4,4).
+
+    Args:
+        position: shape (3,), viser camera origin in world coords.
+        wxyz: shape (4,), viser camera orientation as (w, x, y, z) quaternion.
+
+    Returns:
+        np.ndarray of shape (4, 4), Lyra-convention world-to-camera matrix.
+        Identity input yields identity output.
+    """
+    R = _wxyz_to_R(np.asarray(wxyz, dtype=np.float64))
+    t = np.asarray(position, dtype=np.float64).reshape(3)
+    C = np.eye(4)
+    C[:3, :3] = R
+    C[:3, 3] = t
+    return _F @ np.linalg.inv(C) @ _F
+
 
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
