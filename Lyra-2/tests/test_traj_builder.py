@@ -27,18 +27,17 @@ def test_viser_camera_to_lyra_w2c_identity():
 
 
 def test_viser_camera_to_lyra_w2c_pure_translation():
-    """Viser camera translated by (1,2,3) -> Lyra w2c has translation (-1,-2,3).
+    """Viser camera translated by (1,2,3) -> Lyra w2c has translation (-1,2,-3).
 
-    Reasoning: w2c = F @ inv(C) @ F, with F = diag(1,1,-1,1).
+    Reasoning: w2c = F @ inv(C) @ F, with F = diag(1,-1,1,1).
     For C = translate(t), inv(C) translates by -t. F @ inv(C) @ F translates
-    by (-t.x, -t.y, +t.z). The Lyra-frame translation column ends up
-    (-1, -2, +3).
+    by F[:3,:3] @ (-t) = (-t.x, +t.y, -t.z).
     """
     pos = np.array([1.0, 2.0, 3.0], dtype=np.float64)
     wxyz = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
     w2c = btv.viser_camera_to_lyra_w2c(pos, wxyz)
     assert np.allclose(w2c[:3, :3], np.eye(3), atol=1e-9), w2c
-    expected_t = np.array([-1.0, -2.0, 3.0])
+    expected_t = np.array([-1.0, 2.0, -3.0])
     assert np.allclose(w2c[:3, 3], expected_t, atol=1e-9), w2c
 
 
@@ -57,7 +56,7 @@ def test_viser_camera_to_lyra_w2c_round_trip():
     C = np.eye(4)
     C[:3, :3] = R.from_quat(quat_xyzw).as_matrix()
     C[:3, 3] = pos
-    F = np.diag([1.0, 1.0, -1.0, 1.0])
+    F = np.diag([1.0, -1.0, 1.0, 1.0])
     expected = F @ np.linalg.inv(C) @ F
 
     got = btv.viser_camera_to_lyra_w2c(pos, wxyz)

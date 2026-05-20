@@ -19,11 +19,14 @@ from typing import Tuple
 import numpy as np
 
 
-# F = diag(1, 1, -1, 1): involution that maps Lyra frame <-> viser frame.
-# Used both for the world-frame Z flip (so the Lyra-frame point cloud sits
-# in front of viser's default camera) and for the camera-frame Z flip
-# (viser cameras look down -Z, Lyra cameras look down +Z).
-_F = np.diag([1.0, 1.0, -1.0, 1.0])
+# F = diag(1, -1, 1, 1): self-inverse reflection that maps Lyra frame <-> viser frame.
+# Lyra cameras use +X right, +Y up,   +Z forward.
+# Viser cameras use +X right, +Y down, +Z forward (OpenCV — see ViserScene.add_camera_frustum docs).
+# The two conventions differ only by a Y flip; F encodes that flip and lets us
+# convert via w2c_lyra = F @ inv(C_viser) @ F so identity viser -> identity Lyra.
+# We also Y-flip the displayed point cloud and call set_up_direction("-y") in
+# run_viser_app so the rendered image at viser-identity matches the input image.
+_F = np.diag([1.0, -1.0, 1.0, 1.0])
 
 
 def _wxyz_to_R(wxyz: np.ndarray) -> np.ndarray:
@@ -371,9 +374,15 @@ def run_viser_app(
     if args.share:
         server.request_share_url()
 
+    # Make viser navigation treat -Y as up so the Y-flipped Lyra point cloud
+    # appears right-side-up to the user. Viser's default is +Z up.
+    server.scene.set_up_direction("-y")
+
     # Display the point cloud in viser world frame: P_viser = F @ P_lyra.
+    # F = diag(1, -1, 1, 1) — flip Y so that an identity viser camera renders
+    # the same image as Lyra's identity w2c.
     points_viser = points_xyz.copy()
-    points_viser[:, 2] *= -1.0  # F = diag(1, 1, -1)
+    points_viser[:, 1] *= -1.0
     server.scene.add_point_cloud(
         name="/scene_points",
         points=points_viser,
