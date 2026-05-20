@@ -6,7 +6,7 @@
 
 ## Goal
 
-A single Python script that takes one input image, reconstructs a partial
+A single Python script that takes one scene directory, reconstructs a partial
 point cloud from DA3 depth (identical to the inference pipeline), launches a
 browser-based interactive 3D viewer, lets the user record anchor camera
 poses, and saves a smoothly interpolated trajectory in the `.npz` format
@@ -16,6 +16,21 @@ The first anchor is always the identity viewpoint (matches the input image);
 the user records additional anchors by moving the in-browser camera and
 clicking "Record current pose". The user then types the number of frames per
 interval and clicks "Generate & Save".
+
+## Scene-directory layout
+
+The script takes a single positional argument: a scene directory under
+`./assets/scenes/`. Inside it:
+
+```
+assets/scenes/<scene_name>/
+  input.png      # required — the single input image
+  camera.npz     # written by this script
+```
+
+The script reads `<scene_dir>/input.png` and writes `<scene_dir>/camera.npz`.
+No other paths are configurable; if the user wants a different scene, they
+make a new subdirectory under `./assets/scenes/`.
 
 ## Visualizer choice — Viser
 
@@ -125,7 +140,9 @@ Built via `server.gui.*`. From top to bottom:
   there are `n` anchors there are `n − 1` `gui.add_number(min=1, step=1,
   initial=default_interval)` widgets, labelled `anchor i → anchor i+1`.
   Hidden when `n < 2`.
-- **Output path** — `gui.add_text` prefilled from `--output_path`.
+- **Save destination** — read-only text showing the resolved
+  `<scene_dir>/camera.npz` path. Not editable; the script always writes
+  there.
 - **Preview trajectory** button — runs interpolation in memory and
   animates the viser camera through the resulting w2c list using
   `client.camera` setters with a small sleep between frames (~1/fps).
@@ -192,11 +209,11 @@ No other keys.
 ## CLI surface
 
 Mirrors the inference defaults so the produced npz drops straight into
-`lyra2_custom_traj_inference.py`:
+`lyra2_custom_traj_inference.py`. The scene directory is the only
+positional argument; everything else is an optional flag.
 
 ```
---input_image_path           (required)
---output_path                scripts/custom_traj.npz
+scene_dir                    (positional, required)   e.g. ./assets/scenes/apartment
 --resolution                 480,832
 --max_points                 500000
 --default_interval           30
@@ -209,14 +226,19 @@ Mirrors the inference defaults so the produced npz drops straight into
 --use_moge_scale / --no-use_moge_scale            (default on)
 ```
 
+The script resolves `input_image_path = <scene_dir>/input.png` and
+`output_path = <scene_dir>/camera.npz` internally and errors out at
+startup if `input.png` is missing.
+
 ## Module layout
 
 Single file `scripts/build_custom_traj_viser.py`, three sections:
 
 1. **`prepare_scene(args) -> (points_xyz, points_rgb, K_33, target_hw)`**
-   Loads DA3 (+ optional MoGe), runs depth on the input image, applies
-   MoGe LS scale alignment when enabled, unprojects to a coloured point
-   cloud in Lyra camera frame, subsamples to `max_points`.
+   Resolves `<scene_dir>/input.png`, loads DA3 (+ optional MoGe), runs
+   depth on it, applies MoGe LS scale alignment when enabled, unprojects
+   to a coloured point cloud in Lyra camera frame, subsamples to
+   `max_points`.
 
 2. **`interpolate_trajectory(anchors_w2c, intervals, K, rot_mode,
    pos_mode) -> (w2cs, Ks)`**
