@@ -494,6 +494,7 @@ def run_viser_app(
     record_btn = server.gui.add_button("Record current pose")
     clear_btn = server.gui.add_button("Clear all (keep anchor 0)")
     reset_view_btn = server.gui.add_button("Reset to image view")
+    save_btn = server.gui.add_button("Generate & Save trajectory")
 
     latest_client: dict = {"client": None}
 
@@ -530,6 +531,41 @@ def run_viser_app(
             return
         _set_client_to_identity(client)
         status.value = "View reset to identity (input image)."
+
+    @save_btn.on_click
+    def _on_save(_event) -> None:
+        if len(anchors) < 2:
+            status.value = "Need at least 2 anchors before saving."
+            return
+        try:
+            intervals = [int(w.value) for w in interval_widgets]
+        except Exception as e:  # malformed numeric input
+            status.value = f"Bad interval value: {e}"
+            return
+        if any(k < 1 for k in intervals):
+            status.value = "Every interval must be >= 1."
+            return
+
+        anchor_w2cs = [
+            viser_camera_to_lyra_w2c(pos, wxyz) for (pos, wxyz) in anchors
+        ]
+        w2cs, Ks = interpolate_trajectory(
+            anchor_w2cs,
+            intervals,
+            K_33,
+            rot_mode=args.rot_interp,
+            pos_mode=args.pos_interp,
+        )
+
+        np.savez(
+            output_npz,
+            w2c=w2cs.astype(np.float32),
+            intrinsics=Ks.astype(np.float32),
+            image_height=int(target_hw[0]),
+            image_width=int(target_hw[1]),
+        )
+        status.value = f"Saved {w2cs.shape[0]} frames to {output_npz}"
+        print(f"[save] {w2cs.shape[0]} frames -> {output_npz}")
 
     def _set_client_to_identity(client) -> None:
         client.camera.position = (0.0, 0.0, 0.0)
