@@ -354,6 +354,57 @@ def prepare_scene(args, input_png: str, target_hw: tuple[int, int]):
     return points_xyz, points_rgb, K_np, (target_h, target_w)
 
 
+def run_viser_app(
+    points_xyz: np.ndarray,
+    points_rgb: np.ndarray,
+    K_33: np.ndarray,
+    target_hw: tuple[int, int],
+    output_npz: str,
+    args,
+) -> None:
+    """Launch the viser server and block forever; saves on user action."""
+    import time
+
+    import viser
+
+    server = viser.ViserServer(host="0.0.0.0", port=args.port)
+    if args.share:
+        server.request_share_url()
+
+    # Display the point cloud in viser world frame: P_viser = F @ P_lyra.
+    points_viser = points_xyz.copy()
+    points_viser[:, 2] *= -1.0  # F = diag(1, 1, -1)
+    server.scene.add_point_cloud(
+        name="/scene_points",
+        points=points_viser,
+        colors=points_rgb,
+        point_size=0.01,
+    )
+
+    # GUI panel
+    status = server.gui.add_text("Status", initial_value="Waiting for client...", disabled=True)
+    save_dest = server.gui.add_text("Save destination", initial_value=output_npz, disabled=True)
+
+    target_h, target_w = target_hw
+
+    def _set_client_to_identity(client) -> None:
+        client.camera.position = (0.0, 0.0, 0.0)
+        client.camera.wxyz = (1.0, 0.0, 0.0, 0.0)
+
+    @server.on_client_connect
+    def _on_connect(client: viser.ClientHandle) -> None:
+        _set_client_to_identity(client)
+        status.value = f"Connected. H,W = {target_h},{target_w}. Move camera, then 'Record current pose'."
+
+    print(f"[viser] http://localhost:{args.port}  (or use the URL above)")
+    print("[viser] Press Ctrl-C to stop.")
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        print("[viser] Shutting down.")
+
+
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Interactive viser-based anchor trajectory builder"
@@ -409,7 +460,8 @@ def main() -> None:
         args, input_png, (target_h, target_w)
     )
     print(f"[scene]  K_33:\n{K_33}")
-    print("Stub: scene prepared. viser app will be wired in the next task.")
+
+    run_viser_app(points_xyz, points_rgb, K_33, target_hw, output_npz, args)
 
 
 if __name__ == "__main__":

@@ -88,6 +88,9 @@ hatchling
 hatch-vcs>=0.4
 editables
 
+# Interactive visualization
+viser>=0.2.0
+
 # Testing
 coverage==7.9.2
 pytest==8.4.1
