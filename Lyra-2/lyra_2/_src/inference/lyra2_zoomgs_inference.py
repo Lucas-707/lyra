@@ -193,6 +193,13 @@ def parse_arguments() -> argparse.Namespace:
                         help="Direction for zoom-out (left = backward along z).")
     parser.add_argument("--zoom_in_strength", type=float, default=0.5)
     parser.add_argument("--zoom_out_strength", type=float, default=1.5)
+    parser.add_argument("--orbit_radius_scale", type=float, default=1.0,
+                        help="For orbit_horizontal/orbit_vertical only: scales BOTH the orbit "
+                             "radius and the orbit-center distance by this factor times the "
+                             "center-pixel depth. 1.0 (default) orbits around the subject at "
+                             "the auto depth; <1 = tighter orbit around a closer point; >1 = "
+                             "wider orbit around a farther point. The start frame is always "
+                             "the input view, and a full 2*pi sweep returns there exactly.")
 
     # Depth backend
     parser.add_argument("--use_moge_scale", action=argparse.BooleanOptionalAction, default=True,
@@ -386,6 +393,7 @@ def _generate_one_direction(
         trajectory,
         direction,
         strength,
+        orbit_radius_scale=getattr(args, "orbit_radius_scale", 1.0),
     )
 
     if zoom_out_upward_ratio > 0.0:
@@ -462,11 +470,11 @@ def _generate_one_direction(
 # Main
 # ---------------------------------------------------------------------------
 
-DMD_LORA_PATH = "checkpoints/lora/dmd_distillation.safetensors"
+DMD_LORA_RELPATH = "lora/dmd_distillation.safetensors"
 DMD_LORA_WEIGHT = 1.0
 
 
-def _apply_dmd_defaults(args):
+def _apply_dmd_defaults(args, checkpoints_root):
     """When --use_dmd is set, inject the DMD LoRA and switch to the DMD scheduler.
 
     Note: the DMD scheduler uses a fixed 4-step denoising list internally, so
@@ -476,20 +484,21 @@ def _apply_dmd_defaults(args):
         return
     args.use_dmd_scheduler = True
     if args.lora_paths is None:
+        # Drop the paired argparse default for --lora_weights (e.g. [0.4, 0.4])
+        # so DMD-only inference ends up with matching path/weight list lengths.
         args.lora_paths = []
-    if args.lora_weights is None:
         args.lora_weights = []
-    args.lora_paths.append(DMD_LORA_PATH)
+    dmd_lora_path = os.path.join(checkpoints_root, DMD_LORA_RELPATH)
+    args.lora_paths.append(dmd_lora_path)
     args.lora_weights.append(DMD_LORA_WEIGHT)
     log.info(
-        f"[DMD] Enabled: lora={DMD_LORA_PATH}, scheduler=dmd (4 fixed steps)",
+        f"[DMD] Enabled: lora={dmd_lora_path}, scheduler=dmd (4 fixed steps)",
         rank0_only=True,
     )
 
 
 if __name__ == "__main__":
     args = parse_arguments()
-    _apply_dmd_defaults(args)
 
     process_group = None
     if args.context_parallel_size > 1:
@@ -506,6 +515,7 @@ if __name__ == "__main__":
     # recon) live alongside the main model dir. Advertise that root so
     # module-level defaults resolve against it.
     checkpoints_root = set_checkpoints_root_from_model_dir(args.checkpoint_dir)
+    _apply_dmd_defaults(args, checkpoints_root)
 
     if args.lora_paths is None:
         args.lora_paths = [

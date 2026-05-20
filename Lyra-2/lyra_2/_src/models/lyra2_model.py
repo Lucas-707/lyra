@@ -2808,6 +2808,14 @@ class Sparse3DCache:
 
             if len(selected) == 0:
                 return []
+            selected_info = [
+                (int(self._latent_indices[i]), int(self._frame_ids[i]))
+                for i in selected
+            ]
+            log.info(
+                f"Sparse3DCache.retrieve(max_coverage): selected (latent_index, frame_id) = {selected_info}",
+                rank0_only=True,
+            )
             top_ids = selected
         else:
             is_min = z_vals <= (min_d_for_pts + 1e-6)

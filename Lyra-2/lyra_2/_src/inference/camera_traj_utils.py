@@ -117,6 +117,7 @@ def build_camera_trajectory(
     trajectory: str,
     direction: str,
     strength: float,
+    orbit_radius_scale: float = 1.0,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Shared camera-trajectory builder.
 
@@ -383,6 +384,7 @@ def build_camera_trajectory(
             angle=strength,
             axis="y",
             direction=direction,
+            radius_scale=orbit_radius_scale,
         )
         Ks = K_33.unsqueeze(0).repeat(new_w2cs.shape[0], 1, 1)
         return new_w2cs, Ks
@@ -395,6 +397,7 @@ def build_camera_trajectory(
             angle=strength,
             axis="x",
             direction=direction,
+            radius_scale=orbit_radius_scale,
         )
         Ks = K_33.unsqueeze(0).repeat(new_w2cs.shape[0], 1, 1)
         return new_w2cs, Ks

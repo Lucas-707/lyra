@@ -230,28 +230,36 @@ def create_orbit_trajectory(
     axis="y",
     direction="right",
     device="cuda",
+    radius_scale=1.0,
 ):
     """
-    Create a constant-radius orbit around the fixed look-at point [0, 0, center_depth].
-    The camera always looks at the point while moving along a circular arc.
+    Create a constant-radius orbit whose start (theta=pi) and full-circle end coincide
+    with the world origin — i.e. the input camera view. The camera always looks at the
+    orbit center while sweeping a circular arc.
 
     Args:
         world_to_camera_matrix (torch.Tensor): Base 4x4 world-to-camera transform to post-multiply.
-        center_depth (float or tensor): Z of the look-at point; also equals initial radius.
+        center_depth (float or tensor): Depth of the center pixel; sets the *default* orbit radius
+            (and orbit-center distance) so that the start pose is the input view.
         n_steps (int): Number of frames in the orbit.
         angle (float): Angular sweep (radians) away from the initial pose (theta0 = pi).
         axis (str): 'y' for horizontal (left/right) orbit, 'x' for vertical (up/down) orbit.
         direction (str): 'right'/'left' for horizontal, 'up'/'down' for vertical; sets sweep sign.
         device (str): Device where tensors are created.
+        radius_scale (float): Multiplier on center_depth for both the orbit radius AND the
+            orbit-center z. Keeping these tied guarantees the camera starts at (0,0,0) (the
+            input view) and a full 2*pi sweep returns there. Values <1 give a tighter orbit
+            around a closer look-at point; >1 a wider orbit around a farther one.
 
     Returns:
         torch.Tensor: [n_steps, 4, 4] sequence of world-to-camera matrices.
     """
-    # Resolve scalar radius
+    # Resolve scalar center depth, then derive radius = orbit-center z = depth * scale.
     try:
-        r = float(center_depth)
+        cd = float(center_depth)
     except Exception:
-        r = center_depth.item() if hasattr(center_depth, "item") else float(center_depth)
+        cd = center_depth.item() if hasattr(center_depth, "item") else float(center_depth)
+    r = cd * float(radius_scale)
 
     look_at = torch.tensor([0.0, 0.0, r], device=device)
 

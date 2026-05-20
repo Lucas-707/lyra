@@ -94,13 +94,20 @@ This is the load-bearing detail of the script.
 
 - **Lyra camera frame:** +X right, +Y up, +Z forward. Identity w2c means
   camera at world origin looking down +Z.
-- **Viser camera frame:** three.js convention — +Y up, –Z forward. Camera
-  looks down –Z by default.
+- **Viser camera frame:** OpenCV — +X right, +Y **down**, +Z forward (per
+  `ViserScene.add_camera_frustum` docstring: "Like all cameras in the viser
+  Python API, frustums follow the OpenCV [+Z forward, +X right, +Y down]
+  convention").
+- **Viser world up:** +Z up by default. We override it to `-y` so navigation
+  treats viser –Y as up (matches the Y-flipped Lyra +Y up).
 
-Bridge via the involution `F = diag(1, 1, -1, 1)` (its own inverse).
+The two camera conventions differ only by a Y flip and there is no proper
+rotation between them, so the bridge is a reflection:
 
-- Points displayed in viser: `P_viser_world = F · P_lyra_cam`. This flips Z
-  so the cloud lives in front of viser's default camera at the origin.
+`F = diag(1, -1, 1, 1)` (its own inverse).
+
+- Points displayed in viser: `P_viser_world = F · P_lyra_cam` — i.e. Y is
+  flipped.
 - Given a viser client camera c2w `C_viser`, the corresponding Lyra
   world-to-camera is:
 
@@ -259,7 +266,7 @@ np.ndarray[4,4]` that:
 
 1. Builds `C_viser` from `(wxyz, position)` via standard quaternion-to-
    rotation conversion.
-2. Returns `F @ inv(C_viser) @ F` where `F = diag(1, 1, -1, 1)`.
+2. Returns `F @ inv(C_viser) @ F` where `F = diag(1, -1, 1, 1)`.
 
 Tested implicitly: anchor 0 (identity viser camera) must produce
 `w2c_lyra = I` to within 1e-6.

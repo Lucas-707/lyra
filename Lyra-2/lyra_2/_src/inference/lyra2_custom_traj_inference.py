@@ -179,11 +179,11 @@ def parse_arguments() -> argparse.Namespace:
 # Main
 # ---------------------------------------------------------------------------
 
-DMD_LORA_PATH = "checkpoints/lora/dmd_distillation.safetensors"
+DMD_LORA_RELPATH = "lora/dmd_distillation.safetensors"
 DMD_LORA_WEIGHT = 1.0
 
 
-def _apply_dmd_defaults(args):
+def _apply_dmd_defaults(args, checkpoints_root):
     """When --use_dmd is set, inject the DMD LoRA and switch to the DMD scheduler.
 
     Note: the DMD scheduler uses a fixed 4-step denoising list internally, so
@@ -196,17 +196,17 @@ def _apply_dmd_defaults(args):
         args.lora_paths = []
     if args.lora_weights is None:
         args.lora_weights = []
-    args.lora_paths.append(DMD_LORA_PATH)
+    dmd_lora_path = os.path.join(checkpoints_root, DMD_LORA_RELPATH)
+    args.lora_paths.append(dmd_lora_path)
     args.lora_weights.append(DMD_LORA_WEIGHT)
     log.info(
-        f"[DMD] Enabled: lora={DMD_LORA_PATH}, scheduler=dmd (4 fixed steps)",
+        f"[DMD] Enabled: lora={dmd_lora_path}, scheduler=dmd (4 fixed steps)",
         rank0_only=True,
     )
 
 
 if __name__ == "__main__":
     args = parse_arguments()
-    _apply_dmd_defaults(args)
 
     if args.debug:
         import debugpy
@@ -229,6 +229,7 @@ if __name__ == "__main__":
     # the main model dir. Advertise that root so module-level defaults resolve
     # against it instead of the hardcoded ./checkpoints prefix.
     checkpoints_root = set_checkpoints_root_from_model_dir(args.checkpoint_dir)
+    _apply_dmd_defaults(args, checkpoints_root)
 
     # Negative prompt embeddings
     negative_prompt_data = torch.load(
